@@ -143,6 +143,18 @@ class CCO_Square_Gateway extends WC_Payment_Gateway {
             return [ 'result' => 'failure' ];
         }
 
+        $location_currency = $this->get_square_location_currency();
+        if ( $location_currency && strtoupper( $order->get_currency() ) !== $location_currency ) {
+            $error_msg = sprintf(
+                __( 'Square can only process payments in %1$s, but your store currency is %2$s. Please change WooCommerce currency to %1$s or use a Square account/location that supports %2$s.', 'custom-checkout' ),
+                $location_currency,
+                strtoupper( $order->get_currency() )
+            );
+            $order->add_order_note( 'Square currency mismatch: order currency ' . strtoupper( $order->get_currency() ) . ' vs location currency ' . $location_currency );
+            wc_add_notice( $error_msg, 'error' );
+            return [ 'result' => 'failure' ];
+        }
+
         // Square API endpoint.
         $api_url = $this->test_mode
             ? 'https://connect.squareupsandbox.com/v2/payments'
@@ -287,6 +299,37 @@ class CCO_Square_Gateway extends WC_Payment_Gateway {
             'locationId'    => $this->location_id,
             'isSandbox'     => $this->test_mode,
         ];
+    }
+
+    private function get_square_location_currency(): string {
+        if ( empty( $this->access_token ) || empty( $this->location_id ) ) {
+            return '';
+        }
+
+        $api_url = $this->test_mode
+            ? 'https://connect.squareupsandbox.com/v2/locations/' . rawurlencode( $this->location_id )
+            : 'https://connect.squareup.com/v2/locations/' . rawurlencode( $this->location_id );
+
+        $response = wp_remote_get( $api_url, [
+            'timeout'   => 30,
+            'sslverify' => true,
+            'headers'   => [
+                'Square-Version' => '2024-01-18',
+                'Authorization'  => 'Bearer ' . $this->access_token,
+                'Content-Type'   => 'application/json',
+            ],
+        ] );
+
+        if ( is_wp_error( $response ) ) {
+            return '';
+        }
+
+        $body = json_decode( wp_remote_retrieve_body( $response ), true );
+        if ( ! is_array( $body ) || empty( $body['location']['currency'] ) ) {
+            return '';
+        }
+
+        return strtoupper( $body['location']['currency'] );
     }
 
     /**

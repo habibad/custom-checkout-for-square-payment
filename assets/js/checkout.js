@@ -121,9 +121,15 @@
         const appId      = squareCfg?.applicationId;
         const locationId = squareCfg?.locationId;
 
+        console.log( 'CCO: Square config', {
+            applicationId: appId,
+            locationId: locationId,
+            isSandbox: squareCfg?.isSandbox,
+        } );
+
         if ( ! appId || ! locationId ) {
             console.warn( 'CCO: Square applicationId or locationId is not configured.' );
-            showNotice( 'Payment is not configured. Please contact support.' );
+            showNotice( 'Payment is not configured. Please verify your Square Application ID and Location ID in WooCommerce settings.' );
             return;
         }
 
@@ -150,9 +156,9 @@
                         borderColor: '#ef4444',
                     },
                     input: {
-                        fontSize:    '16px',
-                        color:       '#111827',
-                        fontFamily:  '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                        fontSize:   '16px',
+                        color:      '#111827',
+                        fontFamily: 'Arial, sans-serif',
                     },
                     'input::placeholder': {
                         color: '#9ca3af',
@@ -165,7 +171,10 @@
 
         } catch ( err ) {
             console.error( 'CCO: Square init error:', err );
-            showNotice( 'Payment form could not be loaded. Please refresh the page.' );
+            const errorMessage = err?.message
+                ? `Payment form could not be loaded. ${err.message}`
+                : 'Payment form could not be loaded. Please refresh the page.';
+            showNotice( errorMessage );
         }
     }
 

@@ -1098,3 +1098,34 @@ body.cco-checkout-body {
     font-size: 22px !important;
   }
 }
+
+
+/* ══════════════════════════════════════════════════════════════════
+   SQUARE WEB PAYMENTS SDK — card widget overrides
+   The SDK renders an <iframe> inside #square-card-container.
+   We control the outer shell; Square controls the iframe interior
+   (overridden via the `style` option passed in checkout.js).
+   ══════════════════════════════════════════════════════════════════ */
+
+#square-card-container {
+  min-height: 90px !important;    /* prevent layout jump while iframe loads   */
+  border-radius: 8px !important;
+  overflow: hidden !important;    /* clip iframe corners                       */
+}
+
+/* Error message rendered below the Square iframe */
+#square-card-errors {
+  margin-top: 10px !important;
+  font-size: 13px !important;
+}
+
+/* Sandbox hint text */
+.cco-sandbox-hint {
+  font-size: 12px !important;
+  color: #6b7280 !important;
+  margin-top: 8px !important;
+  padding: 8px 12px !important;
+  background: #f9fafb !important;
+  border: 1px dashed #d1d5db !important;
+  border-radius: 6px !important;
+}

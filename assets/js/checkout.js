@@ -1,11 +1,15 @@
 /**
  * Custom Checkout – Frontend JS
+ * Square Web Payments SDK integration
  */
 
 ( function ( $ ) {
     'use strict';
 
-    const { storeApiBase, apiBase, wpNonce, nonce, ajaxNonce, i18n, currency } = window.CCO || {};
+    const {
+        storeApiBase, apiBase, wpNonce, nonce, ajaxNonce,
+        i18n, currency, square: squareCfg,
+    } = window.CCO || {};
 
     // ---------------------------------------------------------------
     // Helpers
@@ -21,14 +25,6 @@
 
     const fmt = window.CCO.fmt;
 
-    function debounce( func, wait ) {
-        let timeout;
-        return function( ...args ) {
-            clearTimeout( timeout );
-            timeout = setTimeout( () => func.apply( this, args ), wait );
-        };
-    }
-
     async function apiCall( url, options = {} ) {
         const isStoreApi = url.includes( '/wc/store/v1/' );
         const fetchOptions = {
@@ -41,7 +37,7 @@
             }
         };
 
-        const res = await fetch( url, fetchOptions );
+        const res  = await fetch( url, fetchOptions );
         const data = await res.json();
 
         if ( ! res.ok ) {
@@ -55,9 +51,7 @@
 
     function showNotice( msg, type = 'error' ) {
         const $el = $( '#cco-notices' );
-        $el.html(
-            `<div class="cco-notice cco-notice--${type}">${msg}</div>`
-        ).show();
+        $el.html( `<div class="cco-notice cco-notice--${type}">${msg}</div>` ).show();
         $( 'html, body' ).animate( { scrollTop: $el.offset().top - 20 }, 400 );
     }
 
@@ -66,28 +60,25 @@
     }
 
     function showSuccessModal( redirectUrl, orderId ) {
-        const $modal    = $( '#cco-success-modal' );
-        const $countdown= $( '#cco-modal-countdown' );
-        const $viewBtn  = $( '#cco-modal-view-order' );
-        const $orderId  = $( '#cco-modal-order-id' );
+        const $modal     = $( '#cco-success-modal' );
+        const $countdown = $( '#cco-modal-countdown' );
+        const $viewBtn   = $( '#cco-modal-view-order' );
+        const $orderId   = $( '#cco-modal-order-id' );
 
-        // Populate dynamic values.
         if ( orderId ) $orderId.text( '#' + orderId );
         $viewBtn.attr( 'href', redirectUrl );
 
-        // Reset and restart SVG animations by cloning the SVG.
-        const svg = $modal.find( '.cco-checkmark' )[0];
+        // Restart SVG animations by cloning the element.
+        const svg   = $modal.find( '.cco-checkmark' )[0];
         const fresh = svg.cloneNode( true );
         svg.parentNode.replaceChild( fresh, svg );
 
-        // Show modal.
         $modal.addClass( 'cco-modal--active' ).attr( 'aria-hidden', 'false' );
         $( 'body' ).css( 'overflow', 'hidden' );
 
-        // Countdown → redirect.
         let seconds = 5;
         $countdown.text( seconds );
-        const timer = setInterval( function () {
+        const timer = setInterval( () => {
             seconds -= 1;
             $countdown.text( seconds );
             if ( seconds <= 0 ) {
@@ -96,8 +87,7 @@
             }
         }, 1000 );
 
-        // Immediate redirect on button click.
-        $viewBtn.off( 'click' ).on( 'click', function ( e ) {
+        $viewBtn.off( 'click' ).on( 'click', ( e ) => {
             e.preventDefault();
             clearInterval( timer );
             window.location.href = redirectUrl;
@@ -107,30 +97,129 @@
     function setLoading( loading ) {
         const $btn = $( '#cco-place-order' );
         $btn.prop( 'disabled', loading );
+        $btn.find( '.cco-btn-text' ).text(
+            loading ? 'Processing…' : 'Complete order'
+        );
         if ( loading ) {
-            $btn.find( '.cco-btn-text' ).text( 'Processing...' );
             $( '.cco-summary-card' ).addClass( 'cco-is-loading' );
         } else {
-            $btn.find( '.cco-btn-text' ).text( 'Complete order' );
             $( '.cco-summary-card' ).removeClass( 'cco-is-loading' );
         }
+    }
+
+    // ---------------------------------------------------------------
+    // Square Web Payments SDK
+    // ---------------------------------------------------------------
+
+    let squareCard = null; // Holds the mounted Card instance.
+
+    /**
+     * Initialise Square and mount the card widget into #square-card-container.
+     * Called once on DOMReady.
+     */
+    async function initSquare() {
+        const appId      = squareCfg?.applicationId;
+        const locationId = squareCfg?.locationId;
+
+        if ( ! appId || ! locationId ) {
+            console.warn( 'CCO: Square applicationId or locationId is not configured.' );
+            showNotice( 'Payment is not configured. Please contact support.' );
+            return;
+        }
+
+        if ( typeof Square === 'undefined' ) {
+            console.error( 'CCO: Square Web Payments SDK failed to load.' );
+            showNotice( 'Payment provider could not be loaded. Please refresh the page.' );
+            return;
+        }
+
+        try {
+            const payments = Square.payments( appId, locationId );
+
+            squareCard = await payments.card( {
+                // Optional style overrides to better match our checkout theme.
+                style: {
+                    '.input-container': {
+                        borderRadius: '8px',
+                        borderColor:  '#d1d5db',
+                    },
+                    '.input-container.is-focus': {
+                        borderColor: '#3b82f6',
+                    },
+                    '.input-container.is-error': {
+                        borderColor: '#ef4444',
+                    },
+                    input: {
+                        fontSize:    '16px',
+                        color:       '#111827',
+                        fontFamily:  '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                    },
+                    'input::placeholder': {
+                        color: '#9ca3af',
+                    },
+                },
+            } );
+
+            await squareCard.attach( '#square-card-container' );
+            console.log( 'CCO: Square card widget mounted.' );
+
+        } catch ( err ) {
+            console.error( 'CCO: Square init error:', err );
+            showNotice( 'Payment form could not be loaded. Please refresh the page.' );
+        }
+    }
+
+    /**
+     * Tokenise the card and return the Square sourceId (nonce).
+     * Returns null if tokenisation fails (errors are shown to the user).
+     */
+    async function tokeniseCard() {
+        if ( ! squareCard ) {
+            showNotice( 'Payment form is not ready. Please refresh the page.' );
+            return null;
+        }
+
+        let result;
+        try {
+            result = await squareCard.tokenize();
+        } catch ( err ) {
+            console.error( 'CCO: Square tokenise error:', err );
+            showNotice( 'Could not process card details. Please try again.' );
+            return null;
+        }
+
+        if ( result.status === 'OK' ) {
+            return result.token; // This is the sourceId we send server-side.
+        }
+
+        // Surface card-level errors from Square.
+        const $errEl = $( '#square-card-errors' );
+        if ( result.errors && result.errors.length ) {
+            const msgs = result.errors.map( e => e.message ).join( ' ' );
+            $errEl.text( msgs ).show();
+            showNotice( msgs );
+        } else {
+            const msg = 'Card details are invalid. Please check and try again.';
+            $errEl.text( msg ).show();
+            showNotice( msg );
+        }
+
+        return null;
     }
 
     // ---------------------------------------------------------------
     // Country → State
     // ---------------------------------------------------------------
 
-    const statesCache = {}; // Keyed by country code — avoids duplicate fetches.
+    const statesCache = {};
 
     async function populateStates( countryCode, $stateSelect ) {
         if ( ! countryCode ) return;
 
-        // Show a loading placeholder while fetching.
         $stateSelect.empty().append( '<option value="">Loading…</option>' );
         const $row = $stateSelect.closest( '.cco-field' );
 
         try {
-            // Use cached data if available.
             if ( ! statesCache[ countryCode ] ) {
                 statesCache[ countryCode ] = await apiCall(
                     `${apiBase}/states?country=${encodeURIComponent( countryCode )}`
@@ -140,7 +229,6 @@
             const states = statesCache[ countryCode ];
 
             if ( ! states || states.length === 0 ) {
-                // Country has no states — hide the dropdown entirely.
                 $stateSelect.empty();
                 $row.hide();
                 return;
@@ -149,9 +237,7 @@
             $row.show();
             $stateSelect.empty().append( '<option value="">Select state / province…</option>' );
             states.forEach( s => {
-                $stateSelect.append(
-                    `<option value="${s.code}">${s.name}</option>`
-                );
+                $stateSelect.append( `<option value="${s.code}">${s.name}</option>` );
             } );
 
         } catch ( err ) {
@@ -160,12 +246,10 @@
         }
     }
 
-    // Delivery country → billing state dropdown.
     $( '#cco-country' ).on( 'change', function () {
         populateStates( $( this ).val(), $( '#cco-state' ) );
     } );
 
-    // Billing-address panel country → billing state dropdown.
     $( '#cco-ship-country' ).on( 'change', function () {
         populateStates( $( this ).val(), $( '#cco-ship-state' ) );
     } );
@@ -201,11 +285,11 @@
                 </div>
                 <div class="cco-cart-item__info">
                     <span class="cco-cart-item__name">${item.name}</span>
-                    <span class="cco-cart-item__variant">${item.name}</span>
                 </div>
                 <span class="cco-cart-item__total">${fmt( item.line_total )}</span>
             </div>
         ` ).join( '' );
+
         $( '#cco-cart-items' ).html( html );
     }
 
@@ -217,7 +301,6 @@
             </div>
         `;
 
-        // Show each applied coupon as a discount row.
         if ( data.coupon_data && data.coupon_data.length ) {
             data.coupon_data.forEach( c => {
                 html += `
@@ -238,13 +321,10 @@
         html += `
             <div class="cco-totals-row">
                 <span>Shipping</span>
-                <span>${ data.shipping_total > 0 ? fmt(data.shipping_total) : 'Free' }</span>
+                <span>${data.shipping_total > 0 ? fmt( data.shipping_total ) : 'Free'}</span>
             </div>
         `;
 
-        // Render each tax rate as its own named row (GST, PST, Federal, etc.).
-        // tax_lines comes from WC_Cart::get_tax_totals() which returns one entry
-        // per distinct tax rate configured in WooCommerce → matches the cart page.
         if ( data.tax_enabled ) {
             if ( data.tax_lines && data.tax_lines.length ) {
                 data.tax_lines.forEach( tax => {
@@ -257,7 +337,6 @@
                     `;
                 } );
             } else {
-                // Fallback: no itemised lines yet (before calculate_totals runs).
                 html += `
                     <div class="cco-totals-row cco-tax-row">
                         <span class="cco-tax-label">Estimated taxes</span>
@@ -267,7 +346,6 @@
             }
         }
 
-        // Use server-reported currency code (strip symbol to just letters).
         const currencyCode = window.CCO.currencyCode || 'AUD';
 
         html += `
@@ -280,23 +358,20 @@
         `;
 
         $( '#cco-cart-totals' ).html( html );
-
-        // Update mobile summary total display.
         $( '#cco-mobile-total-display' ).html( fmt( data.total ) );
 
-        // Console log the total price as requested by the user.
-        console.log( 'Cart Summary Loaded. Total Price: ', data.total );
+        console.log( 'Cart total:', data.total );
     }
 
+    // ---------------------------------------------------------------
+    // Mobile Summary Toggle
+    // ---------------------------------------------------------------
 
-    /**
-     * Handle Mobile Summary Toggle
-     */
     $( document ).on( 'click', '#cco-mobile-summary-toggle', function () {
         const $header = $( this );
-        const $card = $( '.cco-summary-card' );
-        const $text = $header.find( '.cco-mobile-summary-text' );
-        
+        const $card   = $( '.cco-summary-card' );
+        const $text   = $header.find( '.cco-mobile-summary-text' );
+
         $card.stop().slideToggle( 300, function () {
             if ( $card.is( ':visible' ) ) {
                 $text.text( 'Hide order summary' );
@@ -310,7 +385,6 @@
         } );
     } );
 
-    // Initialize toggle state on load for mobile
     if ( $( window ).width() <= 991 ) {
         $( '#cco-mobile-summary-toggle' ).addClass( 'cco-is-active' );
         $( '#cco-mobile-summary-toggle .cco-mobile-summary-text' ).text( 'Hide order summary' );
@@ -318,12 +392,10 @@
         $( '.cco-summary-card' ).show();
     }
 
-    // Prevent issues when switching between media widths (resizing)
     $( window ).on( 'resize', function () {
         if ( $( window ).width() > 991 ) {
             $( '.cco-summary-card' ).css( 'display', '' );
         } else {
-            // Restore visibility state for mobile based on toggle class
             if ( $( '#cco-mobile-summary-toggle' ).hasClass( 'cco-is-active' ) ) {
                 $( '.cco-summary-card' ).css( 'display', 'block' );
             } else {
@@ -331,8 +403,6 @@
             }
         }
     } );
-
-
 
     // ---------------------------------------------------------------
     // 2. Coupon
@@ -342,12 +412,12 @@
         const code = $( '#cco-coupon-input' ).val().trim();
         if ( ! code ) return;
         clearNotice();
-        const $btn = $( '#cco-apply-coupon' );
+        const $btn = $( this );
         $btn.prop( 'disabled', true ).text( 'Applying…' );
         try {
             const res = await apiCall( `${apiBase}/apply-coupon`, {
                 method: 'POST',
-                body: JSON.stringify( { code } )
+                body: JSON.stringify( { code } ),
             } );
             showNotice( res.message || 'Coupon applied!', 'success' );
             $( '#cco-coupon-input' ).val( '' );
@@ -359,14 +429,13 @@
         }
     } );
 
-    // Remove coupon (delegated – button is injected dynamically).
     $( '#cco-cart-totals' ).on( 'click', '.cco-remove-coupon', async function () {
         const code = $( this ).data( 'code' );
         clearNotice();
         try {
             await apiCall( `${apiBase}/remove-coupon`, {
                 method: 'POST',
-                body: JSON.stringify( { code } )
+                body: JSON.stringify( { code } ),
             } );
             showNotice( 'Coupon removed.', 'success' );
             loadCart();
@@ -376,7 +445,7 @@
     } );
 
     // ---------------------------------------------------------------
-    // 3. Address Sync
+    // 3. Address helpers
     // ---------------------------------------------------------------
 
     function isShipToDifferent() {
@@ -399,10 +468,7 @@
     }
 
     function collectShippingAddress() {
-        if ( ! isShipToDifferent() ) {
-            // Checkbox not ticked — shipping = billing.
-            return collectAddress();
-        }
+        if ( ! isShipToDifferent() ) return collectAddress();
         return {
             first_name: $( '#cco-ship-first-name' ).val() || $( '#cco-first-name' ).val(),
             last_name:  $( '#cco-ship-last-name'  ).val() || $( '#cco-last-name'  ).val(),
@@ -417,65 +483,37 @@
         };
     }
 
-    // Toggle the alternate shipping-address panel.
     $( '#cco-ship-to-different' ).on( 'change', function () {
         $( '#cco-shipping-fields' ).slideToggle( 300 );
     } );
 
-    // Address syncing happens server-side at order placement — no live sync needed.
-
     // ---------------------------------------------------------------
-    // 4. Timer & Payment Toggles
+    // 4. Timer
     // ---------------------------------------------------------------
 
     function startTimer( durationSeconds ) {
-        let timer = durationSeconds, minutes, seconds;
+        let timer = durationSeconds;
         const $display = $( '#cco-countdown' );
-        const interval = setInterval( function () {
-            minutes = parseInt( timer / 60, 10 );
-            seconds = parseInt( timer % 60, 10 );
-
-            minutes = minutes < 10 ? "0" + minutes : minutes;
-            seconds = seconds < 10 ? "0" + seconds : seconds;
-
-            $display.text( minutes + "m " + seconds + "s" );
-
+        const interval = setInterval( () => {
+            const minutes = String( Math.floor( timer / 60 ) ).padStart( 2, '0' );
+            const seconds = String( timer % 60 ).padStart( 2, '0' );
+            $display.text( `${minutes}m ${seconds}s` );
             if ( --timer < 0 ) {
                 clearInterval( interval );
-                $display.text( "Expired" );
+                $display.text( 'Expired' );
             }
         }, 1000 );
     }
 
-    $( document ).on( 'change', 'input[name="payment_method"]', function() {
-        const val = $( this ).val();
-        $( '.cco-payment-method' ).removeClass( 'cco-payment-method--active' );
-        $( this ).closest( '.cco-payment-method' ).addClass( 'cco-payment-method--active' );
-        
-        if ( val === 'bankful' ) {
-            $( '#cco-card-element' ).slideDown();
-        } else {
-            $( '#cco-card-element' ).slideUp();
-        }
-    } );
-
     // ---------------------------------------------------------------
-    // 5. Place Order
+    // 5. AJAX helper
     // ---------------------------------------------------------------
 
-    // ---------------------------------------------------------------
-    // AJAX Call Helper
-    // ---------------------------------------------------------------
     async function ajaxCall( action, data = {} ) {
         const response = await fetch( `${window.CCO.ajaxUrl}?action=${action}`, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify( {
-                ...data,
-                nonce: window.CCO.ajaxNonce
-            } ),
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify( { ...data, nonce: window.CCO.ajaxNonce } ),
         } );
 
         let resData;
@@ -485,23 +523,17 @@
             throw new Error( 'Server returned an invalid response. Please check your logs.' );
         }
 
-        // Handle WC's native checkout AJAX format (result: 'success'/'failure')
-        // WC calls die() directly, so its raw JSON response reaches us here.
         if ( resData.result === 'success' && resData.redirect ) {
-            return resData; // WC success — return whole object so caller gets redirect
+            return resData;
         }
 
-        // Handle standard WP AJAX format (success: true/false)
         const isSuccess = resData.success === true;
 
         if ( ! isSuccess ) {
             let errorMsg;
-
             if ( resData.data && resData.data.message ) {
-                // Standard wp_send_json_error format
                 errorMsg = resData.data.message;
             } else if ( resData.messages ) {
-                // WC failure format — messages is HTML, extract text via DOM
                 const tmp = document.createElement( 'div' );
                 tmp.innerHTML = resData.messages;
                 errorMsg = ( tmp.innerText || tmp.textContent || '' ).trim();
@@ -510,30 +542,36 @@
             } else {
                 errorMsg = 'Order could not be completed. Please try again.';
             }
-
-            throw new Error( errorMsg || 'Order could not be completed. Please try again.' );
+            throw new Error( errorMsg );
         }
 
         return resData.data || resData;
     }
 
+    // ---------------------------------------------------------------
+    // 6. Place Order
+    //
+    // Step 1 — validate form fields.
+    // Step 2 — tokenise the card via Square SDK.
+    // Step 3 — submit order + token to our AJAX handler.
+    // ---------------------------------------------------------------
+
     $( '#cco-place-order' ).on( 'click', async function () {
         clearNotice();
-        setLoading( true );
-        
-        const billing = collectAddress();
+        $( '#square-card-errors' ).hide().text( '' );
+
+        // ── Field validation ───────────────────────────────────────────────────
         const requiredFields = {
             'cco-first-name': 'First name',
             'cco-last-name':  'Last name',
             'cco-email':      'Email address',
             'cco-address1':   'Address',
             'cco-city':       'City',
-            'cco-state':      'State / Province',
             'cco-postcode':   'ZIP / Postcode',
-            'cco-phone':      'Phone number'
+            'cco-phone':      'Phone number',
         };
 
-        let missing = [];
+        const missing = [];
         for ( const [ id, label ] of Object.entries( requiredFields ) ) {
             if ( ! $( `#${id}` ).val().trim() ) {
                 missing.push( label );
@@ -542,11 +580,31 @@
 
         if ( missing.length > 0 ) {
             showNotice( 'Please fill in the required fields: ' + missing.join( ', ' ) );
-            setLoading( false );
             return;
         }
 
         const paymentMethod = $( 'input[name="payment_method"]:checked' ).val();
+
+        // ── Square card tokenisation ───────────────────────────────────────────
+        // This MUST happen before setLoading(true) blocks the button,
+        // and before we send anything to the server.
+        let squareToken = null;
+        if ( paymentMethod === 'cco_square' ) {
+            // Show a light loading state while Square talks to its servers.
+            $( '#cco-place-order' ).prop( 'disabled', true ).find( '.cco-btn-text' ).text( 'Verifying card…' );
+
+            squareToken = await tokeniseCard();
+
+            if ( ! squareToken ) {
+                // tokeniseCard() already showed the error notice.
+                $( '#cco-place-order' ).prop( 'disabled', false ).find( '.cco-btn-text' ).text( 'Complete order' );
+                return;
+            }
+        }
+
+        // ── Full loading state ─────────────────────────────────────────────────
+        setLoading( true );
+
         const payload = {
             payment_method: paymentMethod,
             billing:        collectAddress(),
@@ -556,19 +614,14 @@
             payment_data:   {},
         };
 
-        // If paying with Bankful, collect the card data.
-        if ( paymentMethod === 'bankful' ) {
-            payload.payment_data = {
-                bankful_card_num:    ( $( '#bankful-card-num' ).val() || '' ).replace( /\s/g, '' ),
-                bankful_card_expiry: ( $( '#bankful-card-expiry' ).val() || '' ).trim(),
-                bankful_card_cvc:    ( $( '#bankful-card-cvc' ).val() || '' ).trim(),
-            };
+        // Attach the Square nonce so the gateway can charge the card.
+        if ( paymentMethod === 'cco_square' && squareToken ) {
+            payload.payment_data.square_token = squareToken;
         }
 
         try {
             const data = await ajaxCall( 'cco_place_order', payload );
 
-            // data may be WC's native format (result/redirect) or our wp_send_json_success wrapper
             const redirectUrl = data.redirect
                 || ( data.data && data.data.redirect )
                 || data.order_received_url;
@@ -579,7 +632,7 @@
                 throw new Error( 'Order completed but redirect URL was missing.' );
             }
         } catch ( err ) {
-            console.error( 'Checkout Failed:', err );
+            console.error( 'Checkout failed:', err );
             showNotice( err.message || 'Order failed. Please check your details.' );
         } finally {
             setLoading( false );
@@ -594,17 +647,21 @@
         loadCart();
         startTimer( 300 ); // 5 minutes
 
-        // Populate states for the default (pre-selected) country on both dropdowns.
+        // Pre-populate state dropdown for the pre-selected delivery country.
         const defaultCountry = $( '#cco-country' ).val();
         if ( defaultCountry ) {
             populateStates( defaultCountry, $( '#cco-state' ) );
         }
-        // Billing address panel starts hidden; populate when it becomes visible.
+
+        // Populate billing state when the panel first opens.
         $( '#cco-ship-to-different' ).one( 'change', function () {
             if ( $( this ).is( ':checked' ) ) {
                 populateStates( $( '#cco-ship-country' ).val(), $( '#cco-ship-state' ) );
             }
         } );
+
+        // Initialise the Square card widget.
+        initSquare();
     } );
 
 } )( jQuery );

@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Custom Checkout
  * Plugin URI:  https://yoursite.com
- * Description: A production-grade custom checkout page using WooCommerce Store API with a custom payment system.
- * Version:     1.0.0
+ * Description: A production-grade custom checkout page using WooCommerce Store API with Square payment.
+ * Version:     2.0.0
  * Author:      Your Name
  * Text Domain: custom-checkout
  * Requires at least: 6.0
@@ -13,8 +13,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CCO_VERSION',     '1.0.2' );
-
+define( 'CCO_VERSION',     '2.0.0' );
 define( 'CCO_PLUGIN_FILE', __FILE__ );
 define( 'CCO_PLUGIN_DIR',  plugin_dir_path( __FILE__ ) );
 define( 'CCO_PLUGIN_URL',  plugin_dir_url( __FILE__ ) );
@@ -38,8 +37,8 @@ add_action( 'plugins_loaded', function () {
         return;
     }
 
-    // This class extends WC_Payment_Gateway, so it MUST be loaded after WooCommerce.
-    require_once CCO_PLUGIN_DIR . 'includes/class-cco-payment-gateway.php';
+    // Square gateway extends WC_Payment_Gateway — must load after WooCommerce.
+    require_once CCO_PLUGIN_DIR . 'includes/class-cco-square-gateway.php';
 
     CCO_Page::init();
     CCO_Assets::init();
@@ -48,11 +47,11 @@ add_action( 'plugins_loaded', function () {
 } );
 
 /**
- * Register the custom payment gateway with WooCommerce.
+ * Register the Square payment gateway with WooCommerce.
  */
 add_filter( 'woocommerce_payment_gateways', function ( $gateways ) {
-    if ( class_exists( 'CCO_Payment_Gateway' ) ) {
-        $gateways[] = 'CCO_Payment_Gateway';
+    if ( class_exists( 'CCO_Square_Gateway' ) ) {
+        $gateways[] = 'CCO_Square_Gateway';
     }
     return $gateways;
 } );

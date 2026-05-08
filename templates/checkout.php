@@ -279,7 +279,8 @@ if ( WC()->cart->is_empty() ) {
                         <span class="cco-btn-text">Complete order</span>
                     </button>
                     <div class="cco-secure-footer">
-                        🔒 Secure checkout powered by Square
+                        🔒 Secure checkout powered by
+                        <img src="<?php echo esc_url( CCO_PLUGIN_URL . 'assets/images/shop.png' ); ?>" alt="Shop" class="cco-footer-shop-logo">
                         <span style="margin: 0 10px; opacity: 0.3;">|</span>
                         <div class="cco-footer-payment-logos">
                             <img src="<?php echo esc_url( CCO_PLUGIN_URL . 'assets/images/Visa_Inc.-Logo.wine.png' ); ?>"          alt="Visa">
